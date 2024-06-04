@@ -1,0 +1,131 @@
+import asyncio
+import sys
+import traceback
+
+import websockets
+import json
+import re   
+import argparse
+import requests
+import platform
+import os
+from termcolor import colored
+from pydebugger.debug import debug
+from make_colors import make_colors
+
+def get_websocket_debugger_url():
+    response = requests.get('http://localhost:9222/json/version')
+    if response.status_code == 200:
+        data = response.json()
+        return data['webSocketDebuggerUrl']
+    else:
+        raise Exception("Unable to retrieve WebSocket URL")
+
+async def get_tabs(ws_url):
+    async with websockets.connect(ws_url) as websocket:
+        await websocket.send(json.dumps({"id": 1, "method": "Target.getTargets"}))
+        response = await websocket.recv()
+        targets = json.loads(response).get('result', {}).get('targetInfos', [])
+        # Filter out extension tabs
+        tabs = [tab for tab in targets if not tab['url'].startswith('chrome-extension://')]
+        return tabs
+
+def pattern_match(title, pattern):
+    regex = re.compile(pattern.replace('*', '.*'), re.IGNORECASE)
+    match = regex.search(title) is not None
+    if os.getenv('DEBUG') == '1':
+        print(f"Matching '{title}' against pattern '{pattern}' -> {match}")  # Debugging line
+    return match
+
+def print_tabs(tabs, pattern=None):
+    if pattern:
+        tabs = [(i+1, tab) for i, tab in enumerate(tabs) if pattern_match(tab['title'], pattern)]
+    else:
+        tabs = [(i+1, tab) for i, tab in enumerate(tabs)]
+
+    n = 1        
+    if len(tabs) == 1:
+        for index, tab in tabs:
+            print( colored(tab['title'], 'yellow'))        
+            #sys.stdout.write(colored(tab['title'], 'yellow'))
+    else:
+        for index, tab in tabs:
+            print(colored(index, 'cyan') + ". " + colored(tab['title'], 'yellow'))
+            n += 1
+    return tabs
+
+async def bring_tab_to_front(ws_url, tab_id):
+    async with websockets.connect(ws_url) as websocket:
+        await websocket.send(json.dumps({"id": 2, "method": "Target.activateTarget", "params": {"targetId": tab_id}}))
+
+def bring_chrome_to_front():
+    system = platform.system()
+    if system == "Darwin":  # macOS
+        os.system('osascript -e \'tell application "Google Chrome" to activate\'')
+    elif system == "Linux":
+        os.system('wmctrl -a "Google Chrome"')
+    elif system == "Windows":
+        import pygetwindow as gw
+        windows = gw.getWindowsWithTitle('Google Chrome')
+        if windows:
+            windows[0].activate()
+    else:
+        print("Platform not supported for bringing Chrome to front.")
+
+async def main(pattern, list_all):
+    ws_url = get_websocket_debugger_url()
+    tabs = await get_tabs(ws_url)
+    debug(list_all = list_all)
+    matches = print_tabs(tabs, pattern) if pattern else []
+    # Debug print to check the structure of tabs
+    #print("Tabs retrieved:")
+    #for tab in tabs:
+        #print(tab)
+    
+    if matches and len(matches) == 1:
+        #print("Tabs retrieved: ", end = '')
+        selected_tab = (matches if matches else [(i+1, tab) for i, tab in enumerate(tabs)])[0][1]
+        tab_id = selected_tab['targetId']
+        await bring_tab_to_front(ws_url, tab_id)
+        bring_chrome_to_front()
+    else:
+        print("Tabs retrieved:")
+        if list_all:
+            print_tabs(tabs)
+        
+        debug(matches = matches)
+        if matches or list_all:
+            #print(colored("Please select number:", 'blue') + " ", end = '')
+            choice = input(colored("Please select number, [q|x = quit|exit]:", 'white', 'on_blue') + " ").strip()
+            if choice.isdigit():
+                choice = int(choice)
+                if 1 <= choice <= len(matches if matches else tabs):
+                    selected_tab = (matches if matches else [(i+1, tab) for i, tab in enumerate(tabs)])[choice - 1][1]
+                    if os.getenv('DEBUG') == "1":
+                        print(f"Selected tab structure: {selected_tab}")  # Debugging line to print the selected tab structure
+                    tab_id = selected_tab['targetId']
+                    await bring_tab_to_front(ws_url, tab_id)
+                    bring_chrome_to_front()
+                else:
+                    print("Invalid choice.")
+            elif choice and choice.lower() in ['q', 'x', 'quit', 'exit']:
+                sys.exit(make_colors("Exit ... !", 'lw', 'r'))
+                
+        else:
+            print("No matching tabs found.")
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description='Select a Chrome tab by title pattern.')
+    parser.add_argument('pattern', type=str, nargs='?', help='Pattern to match tab titles.')
+    parser.add_argument('-i', '--list', action='store_true', help='List all available tabs.')
+    args = parser.parse_args()
+    if len(sys.argv) == 1:
+        parser.print_help()
+        print("\n")
+        try:
+            while 1:
+                asyncio.run(main(None, True))
+        except KeyboardInterrupt:
+            sys.exit(make_colors('Exit ... !', 'lw', 'r'))
+    else:
+        asyncio.run(main(args.pattern, args.list))
