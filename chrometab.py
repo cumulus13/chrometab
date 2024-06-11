@@ -50,7 +50,7 @@ def print_tabs(tabs, pattern=None):
             #sys.stdout.write(colored(tab['title'], 'yellow'))
     else:
         for index, tab in tabs:
-            print(colored(index, 'cyan') + ". " + colored(tab['title'], 'yellow'))
+            print(colored(n, 'cyan') + ". " + colored(tab['title'], 'yellow'))
             n += 1
     return tabs
 
@@ -110,6 +110,8 @@ async def main(pattern, list_all):
                     print("Invalid choice.")
             elif choice and choice.lower() in ['q', 'x', 'quit', 'exit']:
                 sys.exit(make_colors("Exit ... !", 'lw', 'r'))
+            elif choice:
+                return await main(pattern, None)
                 
         else:
             print("No matching tabs found.")
