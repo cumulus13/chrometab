@@ -1,5 +1,8 @@
 import asyncio
 import sys
+import ctraceback
+sys.excepthook = ctraceback.CTraceback
+
 import traceback
 
 import websockets
@@ -12,22 +15,35 @@ import os
 from termcolor import colored
 from pydebugger.debug import debug
 from make_colors import make_colors
+from configset import configset
+from pathlib import Path
+
+CONFIGFILE = str(Path(__file__).parent / 'chrometab.ini')
+CONFIG = configset(CONFIGFILE)
 
 def get_websocket_debugger_url():
-    response = requests.get('http://localhost:9222/json/version')
+    server = f'http://{(os.getenv("CHROME_REMOTE_DEBUGGING_HOST") or CONFIG.get_config("server", "host", "localhost") or "localhost")}:{(os.getenv("CHROME_REMOTE_DEBUGGING_PORT") or CONFIG.get_config("server", "port", 9222) or 9222)}/json/version'
+    print(f"""Chrome Server: "{make_colors(server, 'b', 'lc')}" """)
+
+    response = requests.get(server)
     if response.status_code == 200:
         data = response.json()
         return data['webSocketDebuggerUrl']
     else:
         raise Exception("Unable to retrieve WebSocket URL")
 
-async def get_tabs(ws_url):
+async def get_tabs(ws_url, include_suspended=False):
     async with websockets.connect(ws_url) as websocket:
         await websocket.send(json.dumps({"id": 1, "method": "Target.getTargets"}))
         response = await websocket.recv()
         targets = json.loads(response).get('result', {}).get('targetInfos', [])
         # Filter out extension tabs
-        tabs = [tab for tab in targets if not tab['url'].startswith('chrome-extension://')]
+        if include_suspended:
+            tabs = [tab for tab in targets]
+        else:    
+            tabs = [tab for tab in targets if not tab['url'].startswith('chrome-extension://')]
+        # if include_suspended:
+        #     tabs = [tab for tab in tabs if 'suspended' in tab['title'].lower() or "suspended" i tab['url'].lower()]
         return tabs
 
 def pattern_match(title, pattern):
@@ -72,9 +88,9 @@ def bring_chrome_to_front():
     else:
         print("Platform not supported for bringing Chrome to front.")
 
-async def main(pattern, list_all):
+async def main(pattern, list_all, show_all = False):
     ws_url = get_websocket_debugger_url()
-    tabs = await get_tabs(ws_url)
+    tabs = await get_tabs(ws_url, show_all)
     debug(list_all = list_all)
     matches = print_tabs(tabs, pattern) if pattern else []
     # Debug print to check the structure of tabs
@@ -120,14 +136,15 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Select a Chrome tab by title pattern.')
     parser.add_argument('pattern', type=str, nargs='?', help='Pattern to match tab titles.')
     parser.add_argument('-i', '--list', action='store_true', help='List all available tabs.')
+    parser.add_argument('-a', '--all', help = 'Find in all pages (suspended or not)', action = 'store_true')
     args = parser.parse_args()
     if len(sys.argv) == 1:
         parser.print_help()
         print("\n")
         try:
             while 1:
-                asyncio.run(main(None, True))
+                asyncio.run(main(None, True, True))
         except KeyboardInterrupt:
             sys.exit(make_colors('Exit ... !', 'lw', 'r'))
     else:
-        asyncio.run(main(args.pattern, args.list))
+        asyncio.run(main(args.pattern, args.list, args.all))
