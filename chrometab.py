@@ -93,6 +93,7 @@ async def main(pattern, list_all, show_all = False):
     tabs = await get_tabs(ws_url, show_all)
     debug(list_all = list_all)
     matches = print_tabs(tabs, pattern) if pattern else []
+    # print(f"matches: {matches}")
     # Debug print to check the structure of tabs
     #print("Tabs retrieved:")
     #for tab in tabs:
@@ -127,7 +128,7 @@ async def main(pattern, list_all, show_all = False):
             elif choice and choice.lower() in ['q', 'x', 'quit', 'exit']:
                 sys.exit(make_colors("Exit ... !", 'lw', 'r'))
             elif choice:
-                return await main(pattern, None)
+                return await main(choice, None, show_all)
                 
         else:
             print("No matching tabs found.")
