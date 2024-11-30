@@ -53,9 +53,9 @@ def pattern_match(title, pattern):
         print(f"Matching '{title}' against pattern '{pattern}' -> {match}")  # Debugging line
     return match
 
-def print_tabs(tabs, pattern=None):
+def print_tabs(tabs, pattern=None, show_url = False):
     if pattern:
-        tabs = [(i+1, tab) for i, tab in enumerate(tabs) if pattern_match(tab['title'], pattern)]
+        tabs = list(set([(i+1, tab) for i, tab in enumerate(tabs) if pattern_match(tab['title'], pattern)] + [(i+1, tab) for i, tab in enumerate(tabs) if pattern_match(tab['url'], pattern)]))
     else:
         tabs = [(i+1, tab) for i, tab in enumerate(tabs)]
 
@@ -66,7 +66,7 @@ def print_tabs(tabs, pattern=None):
             #sys.stdout.write(colored(tab['title'], 'yellow'))
     else:
         for index, tab in tabs:
-            print(colored(n, 'cyan') + ". " + colored(tab['title'], 'yellow'))
+            print(colored(n, 'cyan') + ". " + colored(tab['url'] if show_url else tab['title'], 'yellow'))
             n += 1
     return tabs
 
@@ -87,6 +87,17 @@ def bring_chrome_to_front():
             windows[0].activate()
     else:
         print("Platform not supported for bringing Chrome to front.")
+
+async def close_tab(ws_url, target_id):
+    """Close a tab by its targetId."""
+    async with websockets.connect(ws_url) as websocket:
+        await websocket.send(json.dumps({"id": 1, "method": "Target.closeTarget", "params": {"targetId": target_id}}))
+        response = await websocket.recv()
+        result = json.loads(response)
+        if result.get('result', False):
+            print(f"Tab with targetId {target_id} closed successfully.")
+        else:
+            print(f"Failed to close tab with targetId {target_id}.")
 
 async def main(pattern, list_all, show_all = False):
     ws_url = get_websocket_debugger_url()
@@ -113,7 +124,7 @@ async def main(pattern, list_all, show_all = False):
         debug(matches = matches)
         if matches or list_all:
             #print(colored("Please select number:", 'blue') + " ", end = '')
-            choice = input(colored("Please select number, [q|x = quit|exit]:", 'white', 'on_blue') + " ").strip()
+            choice = input(colored("Please select number, '[n,n1-nx,n1,n2]c = close a tabs, [q|x = quit|exit]:", 'white', 'on_blue') + " ").strip()
             if choice.isdigit():
                 choice = int(choice)
                 if 1 <= choice <= len(matches if matches else tabs):
@@ -127,6 +138,23 @@ async def main(pattern, list_all, show_all = False):
                     print("Invalid choice.")
             elif choice and choice.lower() in ['q', 'x', 'quit', 'exit']:
                 sys.exit(make_colors("Exit ... !", 'lw', 'r'))
+            elif 'c' == choice.lower()[-1] and choice.lower()[:-1].isdigit():
+                selected_tab = (matches if matches else [(i+1, tab) for i, tab in enumerate(tabs)])[int(choice[:-1]) - 1][1]
+                tab_id = selected_tab['targetId']
+                await close_tab(ws_url, tab_id)
+            elif 'c' == choice.lower()[-1] and "-" in choice.lower()[:-1] or "," in choice.lower()[:-1]:
+                numbers = []
+                for n in choice.lower()[:-1].split(","):
+                    if "-" in n:
+                        fr,to = n.split("-")
+                        if fr and fr.strip().isdigit(): numbers.append(int(fr.strip()))
+                        if to and to.strip().isdigit(): numbers.append(int(to.strip()))
+                    elif n.strip().isdigit():
+                        numbers.append(int(n.strip()))
+                for num in numbers:
+                    selected_tab = (matches if matches else [(i+1, tab) for i, tab in enumerate(tabs)])[int(num) - 1][1]
+                    tab_id = selected_tab['targetId']
+                    await close_tab(ws_url, tab_id)
             elif choice:
                 return await main(choice, None, show_all)
                 
