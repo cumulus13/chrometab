@@ -17,6 +17,7 @@ from pydebugger.debug import debug
 from make_colors import make_colors
 from configset import configset
 from pathlib import Path
+from rich import print as rprint
 
 CONFIGFILE = str(Path(__file__).parent / 'chrometab.ini')
 CONFIG = configset(CONFIGFILE)
@@ -32,33 +33,54 @@ def get_websocket_debugger_url():
     else:
         raise Exception("Unable to retrieve WebSocket URL")
 
-async def get_tabs(ws_url, include_suspended=False):
+async def get_tabs(ws_url, active_only=True):
     async with websockets.connect(ws_url) as websocket:
         await websocket.send(json.dumps({"id": 1, "method": "Target.getTargets"}))
         response = await websocket.recv()
         targets = json.loads(response).get('result', {}).get('targetInfos', [])
         # Filter out extension tabs
-        if include_suspended:
-            tabs = [tab for tab in targets]
-        else:    
+        if active_only:
             tabs = [tab for tab in targets if not tab['url'].startswith('chrome-extension://')]
-        # if include_suspended:
+        else:    
+            tabs = [tab for tab in targets]
+        # if active_only:
         #     tabs = [tab for tab in tabs if 'suspended' in tab['title'].lower() or "suspended" i tab['url'].lower()]
         return tabs
 
+async def open_new_tab(new_url, ws_url = None):
+    """Open a new tab with the specified URL."""
+    ws_url = ws_url or get_websocket_debugger_url()
+    async with websockets.connect(ws_url) as websocket:
+        # Send a request to create a new target (tab) with the specified URL
+        await websocket.send(json.dumps({
+            "id": 1,
+            "method": "Target.createTarget",
+            "params": {"url": new_url}
+        }))
+        response = await websocket.recv()
+        result = json.loads(response)
+        
+        if result.get("result", {}).get("targetId"):
+            print(f"New tab opened with URL: {new_url}")
+        else:
+            print(f"Failed to open a new tab with URL: {new_url}")
+
 def pattern_match(title, pattern):
     regex = re.compile(pattern.replace('*', '.*'), re.IGNORECASE)
-    match = regex.search(title) is not None
+    # match = regex.search(title) is not None
+    match = regex.search(title) if regex else []
     if os.getenv('DEBUG') == '1':
         print(f"Matching '{title}' against pattern '{pattern}' -> {match}")  # Debugging line
     return match
 
 def print_tabs(tabs, pattern=None, show_url = False):
     if pattern:
-        tabs = list(set([(i+1, tab) for i, tab in enumerate(tabs) if pattern_match(tab['title'], pattern)] + [(i+1, tab) for i, tab in enumerate(tabs) if pattern_match(tab['url'], pattern)]))
+        tabs = list(
+            [(i+1, tab) for i, tab in enumerate(tabs) if pattern_match(tab['title'], pattern) or pattern_match(tab['url'], pattern)]
+        )
     else:
         tabs = [(i+1, tab) for i, tab in enumerate(tabs)]
-
+    
     n = 1        
     if len(tabs) == 1:
         for index, tab in tabs:
@@ -99,9 +121,9 @@ async def close_tab(ws_url, target_id):
         else:
             print(f"Failed to close tab with targetId {target_id}.")
 
-async def main(pattern, list_all, show_all = False):
+async def main(pattern, list_all, active_only = False):
     ws_url = get_websocket_debugger_url()
-    tabs = await get_tabs(ws_url, show_all)
+    tabs = await get_tabs(ws_url, active_only)
     debug(list_all = list_all)
     matches = print_tabs(tabs, pattern) if pattern else []
     # print(f"matches: {matches}")
@@ -124,7 +146,7 @@ async def main(pattern, list_all, show_all = False):
         debug(matches = matches)
         if matches or list_all:
             #print(colored("Please select number:", 'blue') + " ", end = '')
-            choice = input(colored("Please select number, '[n,n1-nx,n1,n2]c = close a tabs, [q|x = quit|exit]:", 'white', 'on_blue') + " ").strip()
+            choice = input(colored("Please select number, '[n,n1-nx,n1,n2]c = close a tabs, u = open new tab with url, [q|x = quit|exit]:", 'white', 'on_blue') + " ").strip()
             if choice.isdigit():
                 choice = int(choice)
                 if 1 <= choice <= len(matches if matches else tabs):
@@ -155,8 +177,16 @@ async def main(pattern, list_all, show_all = False):
                     selected_tab = (matches if matches else [(i+1, tab) for i, tab in enumerate(tabs)])[int(num) - 1][1]
                     tab_id = selected_tab['targetId']
                     await close_tab(ws_url, tab_id)
+            elif choice.lower() == 'u':
+                while 1:
+                    print(f"[bold black on yellow]URL:[/] ", end = '')
+                    url = input()
+                    if url:
+                        break
+                if not url in ['q', 'x', 'quit', 'exit']:
+                    open_new_tab(url, ws_url)
             elif choice:
-                return await main(choice, None, show_all)
+                return await main(choice, None, active_only)
                 
         else:
             print("No matching tabs found.")
@@ -165,15 +195,20 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Select a Chrome tab by title pattern.')
     parser.add_argument('pattern', type=str, nargs='?', help='Pattern to match tab titles.')
     parser.add_argument('-i', '--list', action='store_true', help='List all available tabs.')
-    parser.add_argument('-a', '--all', help = 'Find in all pages (suspended or not)', action = 'store_true')
+    parser.add_argument('-a', '--active-only', help = 'Find in all pages not in suspended status', action = 'store_true')
+    parser.add_argument('-u', '--url', help = 'Open new Tab with url', action = 'store')
+
     args = parser.parse_args()
     if len(sys.argv) == 1:
         parser.print_help()
         print("\n")
         try:
             while 1:
-                asyncio.run(main(None, True, True))
+                asyncio.run(main(None, True, False))
         except KeyboardInterrupt:
             sys.exit(make_colors('Exit ... !', 'lw', 'r'))
     else:
-        asyncio.run(main(args.pattern, args.list, args.all))
+        if args.url:
+            asyncio.run(open_new_tab(args.url))
+        else:
+            asyncio.run(main(args.pattern, args.list, args.active_only))
