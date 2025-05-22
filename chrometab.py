@@ -160,11 +160,11 @@ async def main(pattern, list_all, active_only = False):
                     print("Invalid choice.")
             elif choice and choice.lower() in ['q', 'x', 'quit', 'exit']:
                 sys.exit(make_colors("Exit ... !", 'lw', 'r'))
-            elif 'c' == choice.lower()[-1] and choice.lower()[:-1].isdigit():
+            elif choice and 'c' == choice.lower()[-1] and choice.lower()[:-1].isdigit():
                 selected_tab = (matches if matches else [(i+1, tab) for i, tab in enumerate(tabs)])[int(choice[:-1]) - 1][1]
                 tab_id = selected_tab['targetId']
                 await close_tab(ws_url, tab_id)
-            elif 'c' == choice.lower()[-1] and "-" in choice.lower()[:-1] or "," in choice.lower()[:-1]:
+            elif choice and  'c' == choice.lower()[-1] and "-" in choice.lower()[:-1] or "," in choice.lower()[:-1]:
                 numbers = []
                 for n in choice.lower()[:-1].split(","):
                     if "-" in n:
