@@ -96,12 +96,13 @@ async def bring_tab_to_front(ws_url, tab_id):
     async with websockets.connect(ws_url) as websocket:
         await websocket.send(json.dumps({"id": 2, "method": "Target.activateTarget", "params": {"targetId": tab_id}}))
 
-def bring_chrome_to_front():
-    system = platform.system()
+def bring_chrome_to_front(force=None):
+    system = platform.system() if not force else force
     if system == "Darwin":  # macOS
         os.system('osascript -e \'tell application "Google Chrome" to activate\'')
     elif system == "Linux":
-        os.system('wmctrl -a "Google Chrome"')
+        # os.system('wmctrl -a "Google Chrome"')
+        os.system('xdotool search --name "Google Chrome" windowactivate')
     elif system == "Windows":
         import pygetwindow as gw
         windows = gw.getWindowsWithTitle('Google Chrome')
@@ -121,7 +122,7 @@ async def close_tab(ws_url, target_id):
         else:
             print(f"Failed to close tab with targetId {target_id}.")
 
-async def main(pattern, list_all, active_only = False):
+async def main(pattern, list_all, active_only = False, force = None):
     ws_url = get_websocket_debugger_url()
     tabs = await get_tabs(ws_url, active_only)
     debug(list_all = list_all)
@@ -137,7 +138,7 @@ async def main(pattern, list_all, active_only = False):
         selected_tab = (matches if matches else [(i+1, tab) for i, tab in enumerate(tabs)])[0][1]
         tab_id = selected_tab['targetId']
         await bring_tab_to_front(ws_url, tab_id)
-        bring_chrome_to_front()
+        bring_chrome_to_front(force)
     else:
         print("Tabs retrieved:")
         if list_all:
@@ -155,7 +156,7 @@ async def main(pattern, list_all, active_only = False):
                         print(f"Selected tab structure: {selected_tab}")  # Debugging line to print the selected tab structure
                     tab_id = selected_tab['targetId']
                     await bring_tab_to_front(ws_url, tab_id)
-                    bring_chrome_to_front()
+                    bring_chrome_to_front(force)
                 else:
                     print("Invalid choice.")
             elif choice and choice.lower() in ['q', 'x', 'quit', 'exit']:
@@ -197,6 +198,7 @@ if __name__ == '__main__':
     parser.add_argument('-i', '--list', action='store_true', help='List all available tabs.')
     parser.add_argument('-a', '--active-only', help = 'Find in all pages not in suspended status', action = 'store_true')
     parser.add_argument('-u', '--url', help = 'Open new Tab with url', action = 'store')
+    parser.add_argument('-f', '--force', help = 'Force to use platform for bringing Chrome to front', choices=['linux', 'windows', 'darwin'], default=None)
 
     args = parser.parse_args()
     if len(sys.argv) == 1:
@@ -204,11 +206,11 @@ if __name__ == '__main__':
         print("\n")
         try:
             while 1:
-                asyncio.run(main(None, True, False))
+                asyncio.run(main(None, True, False, args.force.title() if args.force else None))
         except KeyboardInterrupt:
             sys.exit(make_colors('Exit ... !', 'lw', 'r'))
     else:
         if args.url:
             asyncio.run(open_new_tab(args.url))
         else:
-            asyncio.run(main(args.pattern, args.list, args.active_only))
+            asyncio.run(main(args.pattern, args.list, args.active_only, args.force.title() if args.force else None))
