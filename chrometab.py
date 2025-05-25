@@ -16,9 +16,14 @@ import os
 from termcolor import colored
 from pydebugger.debug import debug
 from make_colors import make_colors
+from rich.console import Console
 from configset import configset
 from pathlib import Path
 from rich import print as rprint
+# import threading
+import websockets
+
+console = Console()
 
 CONFIGFILE = str(Path(__file__).parent / 'chrometab.ini')
 CONFIG = configset(CONFIGFILE)
@@ -105,6 +110,8 @@ def bring_chrome_to_front(force=None):
         # os.system('wmctrl -a "Google Chrome"')
         os.system('xdotool search --name "Google Chrome" windowactivate')
     elif system == "Windows":
+        # if system == "Windows" and platform.system() == "Linux":
+        #     websocket_client()
         import pygetwindow as gw
         windows = gw.getWindowsWithTitle('Google Chrome')
         if windows:
@@ -139,7 +146,7 @@ async def main(pattern, list_all, active_only = False, force = None):
         selected_tab = (matches if matches else [(i+1, tab) for i, tab in enumerate(tabs)])[0][1]
         tab_id = selected_tab['targetId']
         await bring_tab_to_front(ws_url, tab_id)
-        bring_chrome_to_front(force)
+        # bring_chrome_to_front(force)
     else:
         print("Tabs retrieved:")
         if list_all:
@@ -157,7 +164,7 @@ async def main(pattern, list_all, active_only = False, force = None):
                         print(f"Selected tab structure: {selected_tab}")  # Debugging line to print the selected tab structure
                     tab_id = selected_tab['targetId']
                     await bring_tab_to_front(ws_url, tab_id)
-                    bring_chrome_to_front(force)
+                    # bring_chrome_to_front(force)
                 else:
                     print("Invalid choice.")
             elif choice and choice.lower() in ['q', 'x', 'quit', 'exit']:
@@ -193,25 +200,161 @@ async def main(pattern, list_all, active_only = False, force = None):
         else:
             print("No matching tabs found.")
 
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description='Select a Chrome tab by title pattern.')
-    parser.add_argument('pattern', type=str, nargs='?', help='Pattern to match tab titles.')
-    parser.add_argument('-i', '--list', action='store_true', help='List all available tabs.')
-    parser.add_argument('-a', '--active-only', help = 'Find in all pages not in suspended status', action = 'store_true')
-    parser.add_argument('-u', '--url', help = 'Open new Tab with url', action = 'store')
-    parser.add_argument('-f', '--force', help = 'Force to use platform for bringing Chrome to front', choices=['linux', 'windows', 'darwin'], default=None)
-
-    args = parser.parse_args()
-    if len(sys.argv) == 1:
-        parser.print_help()
-        print("\n")
-        try:
-            while 1:
-                asyncio.run(main(None, True, False, args.force.title() if args.force else None))
-        except KeyboardInterrupt:
-            sys.exit(make_colors('Exit ... !', 'lw', 'r'))
-    else:
-        if args.url:
-            asyncio.run(open_new_tab(args.url))
+async def websocket_server_handler(websocket, path):
+    """
+    Handler untuk menerima perintah dari client:
+    - 'get_tabs' -> kirim daftar tab (JSON)
+    - 'bring_to_front:<tab_id>' -> aktifkan tab
+    """
+    ws_url = get_websocket_debugger_url()
+    async for message in websocket:
+        if message.strip() == "get_tabs":
+            tabs = await get_tabs(ws_url, active_only=True)
+            # Kirim daftar tab (hanya info penting)
+            await websocket.send(json.dumps([
+                {"title": tab["title"], "url": tab["url"], "targetId": tab["targetId"]}
+                for tab in tabs
+            ]))
+        elif message.startswith("bring_to_front:"):
+            tab_id = message.split(":", 1)[1]
+            console.print(f"[bold #FFFF00]Bringing tab to front with ID:[/] [bold #00FFFF]{tab_id}[/]")
+            await bring_tab_to_front(ws_url, tab_id)
+            await websocket.send("OK")
         else:
-            asyncio.run(main(args.pattern, args.list, args.active_only, args.force.title() if args.force else None))
+            await websocket.send("Unknown command")
+
+async def start_websocket_server(host='localhost', port=8765):
+    """
+    Menjalankan WebSocket server di thread terpisah.
+    """
+    
+    host = host or CONFIG.get_config('websocket', 'host')
+    port = port or CONFIG.get_config('websocket', 'port')
+    
+    # loop = asyncio.new_event_loop()
+    # asyncio.set_event_loop(loop)
+    # server = websockets.serve(websocket_server_handler, host, port)
+    # print(f"WebSocket server running at ws://{host}:{port}")
+    # loop.run_until_complete(server)
+    # loop.run_forever()
+    
+    host = host or CONFIG.get_config('websocket', 'host')
+    port = port or CONFIG.get_config('websocket', 'port')
+    server = await websockets.serve(websocket_server_handler, host, port)
+    print(f"WebSocket server running at ws://{host}:{port}")
+    await server.wait_closed()
+
+async def websocket_client(pattern, host='localhost', port=8765):
+    """
+    Ambil daftar tab dari server, cari pattern, pilih tab, lalu kirim perintah bring_to_front ke server.
+    """
+    
+    host = host or CONFIG.get_config('websocket', 'host')
+    port = port or CONFIG.get_config('websocket', 'port')
+    
+    uri = f"ws://{host}:{port}"
+    async with websockets.connect(uri) as websocket:
+        await websocket.send("get_tabs")
+        tabs_json = await websocket.recv()
+        tabs = json.loads(tabs_json)
+        matches = [(i+1, tab) for i, tab in enumerate(tabs) if pattern_match(tab['title'], pattern) or pattern_match(tab['url'], pattern)]
+        debug(matches = matches)
+        if not matches:
+            print(f"Tidak ada tab yang cocok dengan pattern '{pattern}'")
+            return
+        if len(matches) > 1:
+            print("Lebih dari satu tab cocok. Pilih salah satu:")
+            for i, (idx, tab) in enumerate(matches, 1):
+                print(f"{i}. {tab['title']} ({tab['url']})")
+            while True:
+                try:
+                    choice = int(input("Pilih nomor tab: "))
+                    if choice in ['q', 'x', 'quit', 'exit']:
+                        print("Exiting ...")
+                        return
+                    elif 1 <= choice <= len(matches):
+                        tab_id = matches[choice-1][1]['targetId']
+                        debug(tab_id = tab_id)
+                        break
+                    else:
+                        debug(choice = choice)
+                        debug(matches = matches)
+                        print("Pilihan tidak valid.")
+                except Exception:
+                    print("Input tidak valid.")
+        else:
+            tab_id = matches[0][1]['targetId']
+
+        await websocket.send(f"bring_to_front:{tab_id}")
+        resp = await websocket.recv()
+        print(f"Tab id '{tab_id}' sent to server, response: {resp}")
+
+# ... kode argparse dan main tetap seperti sebelumnya ...
+
+async def usage():
+    # Daftar subcommand
+    SUBCOMMANDS = ['serve', 'client']
+
+    # Cek apakah argumen pertama adalah subcommand
+    if len(sys.argv) > 1 and sys.argv[1] in SUBCOMMANDS:
+        parser = argparse.ArgumentParser(description='Select a Chrome tab by title pattern.')
+        subparsers = parser.add_subparsers(dest='command', help='Sub-commands')
+
+        # Subparser untuk serve
+        serve_parser = subparsers.add_parser('serve', help='Run as WebSocket server to receive pattern string.')
+        serve_parser.add_argument('-H', '--host', type=str, default='localhost', help='WebSocket server host (default: localhost)')
+        serve_parser.add_argument('-P', '--port', type=int, default=8765, help='WebSocket server port (default: 8765)')
+
+        # Subparser untuk client
+        client_parser = subparsers.add_parser('client', help='Send pattern string to WebSocket server.')
+        client_parser.add_argument('pattern', type=str, help='Pattern to send to server.')
+        client_parser.add_argument('-H', '--host', type=str, help='WebSocket server host (default: localhost)')
+        client_parser.add_argument('-P', '--port', type=int, help='WebSocket server port (default: 8765)')
+
+        args = parser.parse_args()
+
+        if args.command == 'serve':
+            await start_websocket_server(host=args.host, port=args.port)
+        elif args.command == 'client':
+            await websocket_client(args.pattern, host=args.host, port=args.port)
+    else:
+        # Mode tanpa subcommand (langsung pattern dan opsi)
+        parser = argparse.ArgumentParser(description='Select a Chrome tab by title pattern.')
+        parser.add_argument('pattern', type=str, nargs='?', help='Pattern to match tab titles.')
+        parser.add_argument('-i', '--list', action='store_true', help='List all available tabs.')
+        parser.add_argument('-a', '--active-only', help = 'Find in all pages not in suspended status', action = 'store_true')
+        parser.add_argument('-u', '--url', help = 'Open new Tab with url', action = 'store')
+        parser.add_argument('-f', '--force', help = 'Force to use platform for bringing Chrome to front', choices=['linux', 'windows', 'darwin'], default=None)
+        parser.add_argument('-H', '--host', help='WebSocket server host (default: localhost)', type=str, default=CONFIG.get_config('websocket', 'host', 'localhost'))
+        parser.add_argument('-P', '--port', help='WebSocket server port (default: 8765)', type=int, default=CONFIG.get_config('websocket', 'port', 8765))
+
+        args = parser.parse_args()
+
+        if len(sys.argv) == 1:
+            parser.print_help()
+            print("\n")
+            try:
+                while 1:
+                    asyncio.run(main(None, True, False, args.force.title() if args.force else None))
+            except KeyboardInterrupt:
+                sys.exit(make_colors('Exit ... !', 'lw', 'r'))
+        else:
+            if args.url:
+                asyncio.run(open_new_tab(args.url))
+            else:
+                if platform.system() == "Linux":
+                    await websocket_client(
+                        args.pattern, 
+                        args.host,
+                        args.port
+                    )
+                else:
+                    asyncio.run(main(args.pattern, args.list, args.active_only, args.force.title() if args.force else None))
+
+if __name__ == '__main__':
+    try:
+        asyncio.run(usage())
+    except Exception as e:
+        console.print(f"[bold red]Error:[/] {e}")
+        traceback.print_exc()
+        sys.exit(1)
