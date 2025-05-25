@@ -146,7 +146,7 @@ async def main(pattern, list_all, active_only = False, force = None):
         selected_tab = (matches if matches else [(i+1, tab) for i, tab in enumerate(tabs)])[0][1]
         tab_id = selected_tab['targetId']
         await bring_tab_to_front(ws_url, tab_id)
-        # bring_chrome_to_front(force)
+        bring_chrome_to_front(force)
     else:
         print("Tabs retrieved:")
         if list_all:
@@ -164,7 +164,7 @@ async def main(pattern, list_all, active_only = False, force = None):
                         print(f"Selected tab structure: {selected_tab}")  # Debugging line to print the selected tab structure
                     tab_id = selected_tab['targetId']
                     await bring_tab_to_front(ws_url, tab_id)
-                    # bring_chrome_to_front(force)
+                    bring_chrome_to_front(force)
                 else:
                     print("Invalid choice.")
             elif choice and choice.lower() in ['q', 'x', 'quit', 'exit']:
@@ -335,12 +335,14 @@ async def usage():
             print("\n")
             try:
                 while 1:
-                    asyncio.run(main(None, True, False, args.force.title() if args.force else None))
+                    # asyncio.run(main(None, True, False, args.force.title() if args.force else None))
+                    await main(None, True, False, args.force.title() if args.force else None)
             except KeyboardInterrupt:
                 sys.exit(make_colors('Exit ... !', 'lw', 'r'))
         else:
             if args.url:
-                asyncio.run(open_new_tab(args.url))
+                # asyncio.run(open_new_tab(args.url))
+                await open_new_tab(args.url)
             else:
                 if platform.system() == "Linux":
                     await websocket_client(
@@ -349,7 +351,8 @@ async def usage():
                         args.port
                     )
                 else:
-                    asyncio.run(main(args.pattern, args.list, args.active_only, args.force.title() if args.force else None))
+                    # asyncio.run(main(args.pattern, args.list, args.active_only, args.force.title() if args.force else None))
+                    await main(args.pattern, args.list, args.active_only, args.force.title() if args.force else None)
 
 if __name__ == '__main__':
     try:
