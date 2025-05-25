@@ -2,7 +2,7 @@
 import asyncio
 import sys
 import ctraceback
-sys.excepthook = ctraceback.CTraceback
+sys.excepthook = ctraceback.CTraceback()
 
 import traceback
 
@@ -12,6 +12,7 @@ import re
 import argparse
 import requests
 import platform
+if platform.system() == 'Windows': import pygetwindow as gw
 import os
 from termcolor import colored
 from pydebugger.debug import debug
@@ -104,21 +105,34 @@ async def bring_tab_to_front(ws_url, tab_id):
 
 def bring_chrome_to_front(force=None):
     system = platform.system() if not force else force
+    print(f"SYSTEM: {system}")
+    windows = None
     if system == "Darwin":  # macOS
         os.system('osascript -e \'tell application "Google Chrome" to activate\'')
     elif system == "Linux":
-        # os.system('wmctrl -a "Google Chrome"')
         os.system('xdotool search --name "Google Chrome" windowactivate')
     elif system == "Windows":
-        # if system == "Windows" and platform.system() == "Linux":
-        #     websocket_client()
-        import pygetwindow as gw
-        windows = gw.getWindowsWithTitle('Google Chrome')
-        if windows:
-            windows[0].activate()
+        try:
+            windows = gw.getWindowsWithTitle('Google Chrome')
+            debug(windows = windows, debug = 1)
+            debug(windows_0_title = windows[0].title , debug = 1)
+            if windows: windows[0].activate()
+        except Exception as e:
+            try:
+                windows = windows or gw.getWindowsWithTitle('Google Chrome')
+                if windows:
+                    windows[0].show()
+                    try:
+                        windows[0].activate()
+                    except Exception as e1:
+                        pass
+            except Exception as e2:
+                pass
+                
+            console.log(f"[black on #FFFF00]\[WARNING][/] Failure Activate Chrome Window: [white on blue]{e}[/]")
     else:
-        print("Platform not supported for bringing Chrome to front.")
-
+        console.log("[bold #FFFF00]Platform not supported for bringing Chrome to front.[/]")
+        
 async def close_tab(ws_url, target_id):
     """Close a tab by its targetId."""
     async with websockets.connect(ws_url) as websocket:
@@ -220,6 +234,7 @@ async def websocket_server_handler(websocket, path):
             console.print(f"[bold #FFFF00]Bringing tab to front with ID:[/] [bold #00FFFF]{tab_id}[/]")
             await bring_tab_to_front(ws_url, tab_id)
             await websocket.send("OK")
+            bring_chrome_to_front()
         else:
             await websocket.send("Unknown command")
 
