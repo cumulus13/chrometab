@@ -12,7 +12,9 @@ import re
 import argparse
 import requests
 import platform
-if platform.system() == 'Windows': import pygetwindow as gw
+if platform.system() == 'Windows':
+    import pygetwindow as gw
+    import ctypes
 import os
 from termcolor import colored
 from pydebugger.debug import debug
@@ -23,7 +25,7 @@ from pathlib import Path
 from rich import print as rprint
 # import threading
 import websockets
-
+from urllib.parse import unquote_plus
 console = Console()
 
 CONFIGFILE = str(Path(__file__).parent / 'chrometab.ini')
@@ -81,21 +83,22 @@ def pattern_match(title, pattern):
     return match
 
 def print_tabs(tabs, pattern=None, show_url = False):
+    
     if pattern:
         tabs = list(
             [(i+1, tab) for i, tab in enumerate(tabs) if pattern_match(tab['title'], pattern) or pattern_match(tab['url'], pattern)]
         )
     else:
         tabs = [(i+1, tab) for i, tab in enumerate(tabs)]
-    
+    debug(tabs = tabs)
     n = 1        
     if len(tabs) == 1:
         for index, tab in tabs:
-            print( colored(tab['title'], 'yellow'))        
+            console.print(f"[bold #FFFF00]{tab['title']}[/] || [link={tab['url']}][bold #AAAAFF]{unquote_plus(tab['url']) if show_url else ''}[/][/]")
             #sys.stdout.write(colored(tab['title'], 'yellow'))
     else:
         for index, tab in tabs:
-            print(colored(n, 'cyan') + ". " + colored(tab['url'] if show_url else tab['title'], 'yellow'))
+            console.print(f"[bold #00FFFF]{str(n).zfill(len(str(len(tabs))))}.[/] [bold #FFFF00]{tab['title']}[/] || [link={tab['url']}][bold #AAAAFF]{unquote_plus(tab['url']) if show_url else ''}[/][/]")
             n += 1
     return tabs
 
@@ -103,10 +106,41 @@ async def bring_tab_to_front(ws_url, tab_id):
     async with websockets.connect(ws_url) as websocket:
         await websocket.send(json.dumps({"id": 2, "method": "Target.activateTarget", "params": {"targetId": tab_id}}))
 
+def bring_window_to_front_hwnd(hwnd):
+    """
+    Bring window to front using Win32 API via ctypes.
+    """
+    try:
+        SW_SHOW = 5
+        # Restore if minimized
+        ctypes.windll.user32.ShowWindow(hwnd, SW_SHOW)
+        # Bring to foreground
+        ctypes.windll.user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception as e:
+        console.log(f"[black on #FFFF00]\[WARNING][/] bring_window_to_front_hwnd failed: [white on red]{e}[/]")
+        return False
+    
+def bring_window_to_front_pywin32(hwnd):
+    """
+    Bring window to front using pywin32.
+    """
+    try:
+        import win32gui
+        import win32con
+        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+        win32gui.SetForegroundWindow(hwnd)
+        return True
+    except Exception as e:
+        console.log(f"[black on #FFFF00]\[WARNING][/] bring_window_to_front_pywin32 failed: [white on red]{e}[/]")
+        return False
+
 def bring_chrome_to_front(force=None):
     system = platform.system() if not force else force
     print(f"SYSTEM: {system}")
     windows = None
+    error = False
     if system == "Darwin":  # macOS
         os.system('osascript -e \'tell application "Google Chrome" to activate\'')
     elif system == "Linux":
@@ -114,25 +148,48 @@ def bring_chrome_to_front(force=None):
     elif system == "Windows":
         try:
             windows = gw.getWindowsWithTitle('Google Chrome')
-            debug(windows = windows, debug = 1)
-            debug(windows_0_title = windows[0].title , debug = 1)
+            debug(windows = windows)
+            debug(windows_0_title = windows[0].title)
             if windows: windows[0].activate()
+            console.log(rf"[black on #00FFFF]\[SUCCESS] \[0][/] Bring to front: [white on blue]{windows[0].title}[/]")
         except Exception as e:
+            error = e
             try:
                 windows = windows or gw.getWindowsWithTitle('Google Chrome')
-                if windows:
-                    windows[0].show()
+                if bring_window_to_front_pywin32(windows[0]._hWnd):
+                    console.log(rf"[black on #00FFFF]\[SUCCESS] \[1][/] Bring to front: [white on blue]{windows[0].title}[/]")
+                else:
+                    raise Exception("bring_window_to_front_pywin32: Failed !")
+                    error = "bring_window_to_front_pywin32: Failed !"
+            except Exception as e1:
+                error = e1
+                try:
+                    windows = windows or gw.getWindowsWithTitle('Google Chrome')
+                    if bring_window_to_front_hwnd(windows[0]._hWnd):
+                        console.log(rf"[black on #00FFFF]\[SUCCESS] \[2][/] Bring to front: [white on blue]{windows[0].title}[/]")
+                    else:
+                        raise Exception("bring_window_to_front_hwnd: Failed !")
+                        error = "bring_window_to_front_hwnd: Failed !"
+                except Exception as e2:
+                    error = e2
                     try:
-                        windows[0].activate()
-                    except Exception as e1:
-                        pass
-            except Exception as e2:
-                pass
-                
-            console.log(f"[black on #FFFF00]\[WARNING][/] Failure Activate Chrome Window: [white on blue]{e}[/]")
+                        windows = windows or gw.getWindowsWithTitle('Google Chrome')
+                        if windows:
+                            windows[0].show()
+                            console.log(rf"[black on #00FFFF]\[SUCCESS] \[3][/] Bring to front: [white on blue]{windows[0].title}[/]")
+                            error = False
+                            try:
+                                windows[0].activate()
+                                error = False
+                            except Exception as e3:
+                                error = e3
+                    except Exception as e4:
+                        error = e4
+            if error:
+                console.log(f"[black on #FFFF00]\[WARNING][/] Failure Activate Chrome Window: [white on blue]{error}[/]")
     else:
         console.log("[bold #FFFF00]Platform not supported for bringing Chrome to front.[/]")
-        
+    
 async def close_tab(ws_url, target_id):
     """Close a tab by its targetId."""
     async with websockets.connect(ws_url) as websocket:
@@ -144,11 +201,15 @@ async def close_tab(ws_url, target_id):
         else:
             print(f"Failed to close tab with targetId {target_id}.")
 
-async def main(pattern, list_all, active_only = False, force = None):
+async def main(pattern, list_all, active_only = False, force = None, show_url = False):
     ws_url = get_websocket_debugger_url()
     tabs = await get_tabs(ws_url, active_only)
+    debug(tabs = tabs)
     debug(list_all = list_all)
-    matches = print_tabs(tabs, pattern) if pattern else []
+    debug(pattern = pattern)
+    debug(show_url = show_url)
+    matches = print_tabs(tabs, pattern, show_url) if pattern else []
+    debug(matches = matches)
     # print(f"matches: {matches}")
     # Debug print to check the structure of tabs
     #print("Tabs retrieved:")
@@ -164,12 +225,12 @@ async def main(pattern, list_all, active_only = False, force = None):
     else:
         print("Tabs retrieved:")
         if list_all:
-            print_tabs(tabs)
+            print_tabs(tabs, show_url = show_url)
         
         debug(matches = matches)
         if matches or list_all:
             #print(colored("Please select number:", 'blue') + " ", end = '')
-            choice = input(colored("Please select number, '[n,n1-nx,n1,n2]c = close a tabs, u = open new tab with url, [q|x = quit|exit]:", 'white', 'on_blue') + " ").strip()
+            choice = input(colored("Please select number, '[n,n1-nx,n1,n2]c = close a tabs, u = open new tab with url, s = show url, [q|x = quit|exit]:", 'white', 'on_blue') + " ").strip()
             if choice.isdigit():
                 choice = int(choice)
                 if 1 <= choice <= len(matches if matches else tabs):
@@ -208,8 +269,12 @@ async def main(pattern, list_all, active_only = False, force = None):
                         break
                 if not url in ['q', 'x', 'quit', 'exit']:
                     open_new_tab(url, ws_url)
+            elif choice.lower() == 's':
+                return await main(pattern, list_all, active_only, force, True)
             elif choice:
-                return await main(choice, None, active_only)
+                # return await main(choice, None, active_only)
+                return await main(choice, list_all, active_only, force, show_url)
+
                 
         else:
             print("No matching tabs found.")
@@ -342,6 +407,7 @@ async def usage():
         parser.add_argument('-f', '--force', help = 'Force to use platform for bringing Chrome to front', choices=['linux', 'windows', 'darwin'], default=None)
         parser.add_argument('-H', '--host', help='WebSocket server host (default: localhost)', type=str, default=CONFIG.get_config('websocket', 'host', 'localhost'))
         parser.add_argument('-P', '--port', help='WebSocket server port (default: 8765)', type=int, default=CONFIG.get_config('websocket', 'port', 8765))
+        parser.add_argument('-s', '--show-url', action='store_true', help = "Show url")
 
         args = parser.parse_args()
 
@@ -351,7 +417,7 @@ async def usage():
             try:
                 while 1:
                     # asyncio.run(main(None, True, False, args.force.title() if args.force else None))
-                    await main(None, True, False, args.force.title() if args.force else None)
+                    await main(None, True, False, args.force.title() if args.force else None, args.show_url)
             except KeyboardInterrupt:
                 sys.exit(make_colors('Exit ... !', 'lw', 'r'))
         else:
@@ -366,13 +432,15 @@ async def usage():
                         args.port
                     )
                 else:
+                    if args.show_url and not args.list:
+                        args.list = True
                     # asyncio.run(main(args.pattern, args.list, args.active_only, args.force.title() if args.force else None))
-                    await main(args.pattern, args.list, args.active_only, args.force.title() if args.force else None)
+                    await main(args.pattern, args.list, args.active_only, args.force.title() if args.force else None, args.show_url)
 
 if __name__ == '__main__':
     try:
         asyncio.run(usage())
     except Exception as e:
         console.print(f"[bold red]Error:[/] {e}")
-        traceback.print_exc()
+        ctraceback.CTraceback(*sys.exc_info())
         sys.exit(1)
