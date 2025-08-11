@@ -30,7 +30,8 @@ console = Console()
 
 CONFIGFILE = str(Path(__file__).parent / 'chrometab.ini')
 CONFIG = configset(CONFIGFILE)
-
+WS_URL = None
+TABS = None
 def get_websocket_debugger_url():
     server = f'http://{(os.getenv("CHROME_REMOTE_DEBUGGING_HOST") or CONFIG.get_config("server", "host", "localhost") or "localhost")}:{(os.getenv("CHROME_REMOTE_DEBUGGING_PORT") or CONFIG.get_config("server", "port", 9222) or 9222)}/json/version'
     print(f"""Chrome Server: "{make_colors(server, 'b', 'lc')}" """)
@@ -82,6 +83,23 @@ def pattern_match(title, pattern):
         print(f"Matching '{title}' against pattern '{pattern}' -> {match}")  # Debugging line
     return match
 
+def show_dot(title, url):
+    if not title: title = url
+    if title == url or url == title:
+        return ''
+    else:
+        if len(title) + len(url) + 4 >= os.get_terminal_size()[0]:
+            return "..."
+    return ''
+
+def get_width(title, url):
+    dot = show_dot(title, url)
+    if not title: title = url
+    if title == url or url == title:
+        return 0, dot
+    else:
+        return os.get_terminal_size()[0] - 8 - len(title), dot
+
 def print_tabs(tabs, pattern=None, show_url = False):
     
     if pattern:
@@ -94,11 +112,15 @@ def print_tabs(tabs, pattern=None, show_url = False):
     n = 1        
     if len(tabs) == 1:
         for index, tab in tabs:
-            console.print(f"[bold #FFFF00]{tab['title']}[/] || [link={tab['url']}][bold #AAAAFF]{unquote_plus(tab['url']) if show_url else ''}[/][/]")
+            length, dot = get_width(tab['title'], tab['url'])
+            # console.print(f"[bold #FFFF00]{tab['title']}[/] || [link={tab['url']}][bold #AAAAFF]{unquote_plus(tab['url'][:get_width(tab['title'], tab['url'])] + show_dot(tab['title'], tab['url'])) if show_url else ''}[/][/]")
+            console.print(f"[bold #FFFF00]{tab['title']}[/] || [link={tab['url']}][bold #AAAAFF]{unquote_plus(tab['url'][:length]) + ' ' + f'[bold #FF0000]{dot}[/]' if show_url  and tab['url'] else ''}[/][/]")
             #sys.stdout.write(colored(tab['title'], 'yellow'))
     else:
         for index, tab in tabs:
-            console.print(f"[bold #00FFFF]{str(n).zfill(len(str(len(tabs))))}.[/] [bold #FFFF00]{tab['title']}[/] || [link={tab['url']}][bold #AAAAFF]{unquote_plus(tab['url']) if show_url else ''}[/][/]")
+            length, dot = get_width(tab['title'], tab['url'])
+            # console.print(f"[bold #00FFFF]{str(n).zfill(len(str(len(tabs))))}.[/] [bold #FFFF00]{tab['title']}[/] || [link={tab['url']}][bold #AAAAFF]{unquote_plus(tab['url'][:get_width(tab['title'], tab['url'])] + show_dot(tab['title'], tab['url'])) if show_url else ''}[/][/]")
+            console.print(f"[bold #00FFFF]{str(n).zfill(len(str(len(tabs))))}.[/] [bold #FFFF00]{tab['title']}[/] || [link={tab['url']}][bold #AAAAFF]{unquote_plus(tab['url'][:length]) + ' ' + f'[bold #FF0000]{dot}[/]' if show_url and tab['url'] else ''}[/][/]")
             n += 1
     return tabs
 
@@ -201,81 +223,148 @@ async def close_tab(ws_url, target_id):
         else:
             print(f"Failed to close tab with targetId {target_id}.")
 
-async def main(pattern, list_all, active_only = False, force = None, show_url = False):
-    ws_url = get_websocket_debugger_url()
-    tabs = await get_tabs(ws_url, active_only)
+async def main(pattern, list_all, active_only = False, force = None, show_url = False, refresh = False, find_duplicate = False):
+    global WS_URL
+    global TABS
+
+    if refresh:
+        ws_url = get_websocket_debugger_url()
+        tabs = await get_tabs(ws_url, active_only)
+        WS_URL = ws_url
+        TABS = tabs
+    else:
+        ws_url = WS_URL or get_websocket_debugger_url()
+        tabs = TABS or await get_tabs(ws_url, active_only)
+    
     debug(tabs = tabs)
     debug(list_all = list_all)
     debug(pattern = pattern)
     debug(show_url = show_url)
+    debug(find_duplicate = find_duplicate)
+    
+    # Handle find duplicate functionality
+    if find_duplicate:
+        duplicates = find_duplicate_tabs(tabs)
+        matches = print_duplicate_tabs(duplicates, show_url)
+        
+        if matches:
+            choice = input(colored("Select tab number to activate, '[n,n1-nx,n1,n2]c' = close tabs, 'u' = new tab, 's' = show URL, 'r' = refresh, [q|x = quit]:", 'white', 'on_blue') + " ").strip()
+            
+            if choice:
+                if choice.isdigit():
+                    choice = int(choice)
+                    if 1 <= choice <= len(matches):
+                        selected_tab = matches[choice - 1][1]
+                        tab_id = selected_tab['targetId']
+                        await bring_tab_to_front(ws_url, tab_id)
+                        bring_chrome_to_front(force)
+                    else:
+                        print("Invalid choice.")
+                elif choice.lower() in ['q', 'x', 'quit', 'exit']:
+                    sys.exit(make_colors("Exit ... !", 'lw', 'r'))
+                elif 'c' == choice.lower()[-1] and choice.lower()[:-1].isdigit():
+                    selected_tab = matches[int(choice[:-1]) - 1][1]
+                    tab_id = selected_tab['targetId']
+                    await close_tab(ws_url, tab_id)
+                elif 'c' == choice.lower()[-1] and ("-" in choice.lower()[:-1] or "," in choice.lower()[:-1]):
+                    numbers = []
+                    for n in choice.lower()[:-1].split(","):
+                        if "-" in n:
+                            fr, to = n.split("-")
+                            if fr and fr.strip().isdigit(): 
+                                numbers.extend(range(int(fr.strip()), int(to.strip()) + 1))
+                            elif to and to.strip().isdigit():
+                                numbers.append(int(to.strip()))
+                        elif n.strip().isdigit():
+                            numbers.append(int(n.strip()))
+                    
+                    for num in numbers:
+                        if 1 <= num <= len(matches):
+                            selected_tab = matches[num - 1][1]
+                            tab_id = selected_tab['targetId']
+                            await close_tab(ws_url, tab_id)
+                elif choice.lower() == 'u':
+                    while 1:
+                        print(f"[bold black on yellow]URL:[/] ", end = '')
+                        url = input()
+                        if url:
+                            break
+                    if not url in ['q', 'x', 'quit', 'exit']:
+                        await open_new_tab(url, ws_url)
+                elif choice.lower() == 's':
+                    return await main(pattern, list_all, active_only, force, True, refresh, find_duplicate)
+                elif choice.lower() == 'r':
+                    return await main(None, list_all, active_only, force, show_url, True, find_duplicate)
+                else:
+                    return await main(choice, False, active_only, force, show_url, refresh, False)
+        return
+    
     matches = print_tabs(tabs, pattern, show_url) if pattern else []
     debug(matches = matches)
-    # print(f"matches: {matches}")
-    # Debug print to check the structure of tabs
-    #print("Tabs retrieved:")
-    #for tab in tabs:
-        #print(tab)
     
     if matches and len(matches) == 1:
-        #print("Tabs retrieved: ", end = '')
         selected_tab = (matches if matches else [(i+1, tab) for i, tab in enumerate(tabs)])[0][1]
         tab_id = selected_tab['targetId']
         await bring_tab_to_front(ws_url, tab_id)
         bring_chrome_to_front(force)
     else:
-        print("Tabs retrieved:")
         if list_all:
+            print("Tabs retrieved:")
             print_tabs(tabs, show_url = show_url)
         
         debug(matches = matches)
         if matches or list_all:
-            #print(colored("Please select number:", 'blue') + " ", end = '')
-            choice = input(colored("Please select number, '[n,n1-nx,n1,n2]c = close a tabs, u = open new tab with url, s = show url, [q|x = quit|exit]:", 'white', 'on_blue') + " ").strip()
-            if choice.isdigit():
-                choice = int(choice)
-                if 1 <= choice <= len(matches if matches else tabs):
-                    selected_tab = (matches if matches else [(i+1, tab) for i, tab in enumerate(tabs)])[choice - 1][1]
-                    if os.getenv('DEBUG') == "1":
-                        print(f"Selected tab structure: {selected_tab}")  # Debugging line to print the selected tab structure
-                    tab_id = selected_tab['targetId']
-                    await bring_tab_to_front(ws_url, tab_id)
-                    bring_chrome_to_front(force)
-                else:
-                    print("Invalid choice.")
-            elif choice and choice.lower() in ['q', 'x', 'quit', 'exit']:
-                sys.exit(make_colors("Exit ... !", 'lw', 'r'))
-            elif choice and 'c' == choice.lower()[-1] and choice.lower()[:-1].isdigit():
-                selected_tab = (matches if matches else [(i+1, tab) for i, tab in enumerate(tabs)])[int(choice[:-1]) - 1][1]
-                tab_id = selected_tab['targetId']
-                await close_tab(ws_url, tab_id)
-            elif choice and  'c' == choice.lower()[-1] and "-" in choice.lower()[:-1] or "," in choice.lower()[:-1]:
-                numbers = []
-                for n in choice.lower()[:-1].split(","):
-                    if "-" in n:
-                        fr,to = n.split("-")
-                        if fr and fr.strip().isdigit(): numbers.append(int(fr.strip()))
-                        if to and to.strip().isdigit(): numbers.append(int(to.strip()))
-                    elif n.strip().isdigit():
-                        numbers.append(int(n.strip()))
-                for num in numbers:
-                    selected_tab = (matches if matches else [(i+1, tab) for i, tab in enumerate(tabs)])[int(num) - 1][1]
+            choice = input(colored("Please select number, '[n,n1-nx,n1,n2]c = close a tabs, u = open new tab with url, s = show url, r = refresh, fd = find duplicates, [q|x = quit|exit]:", 'white', 'on_blue') + " ").strip()
+            
+            if choice:
+                if choice.isdigit():
+                    choice = int(choice)
+                    if 1 <= choice <= len(matches if matches else tabs):
+                        selected_tab = (matches if matches else [(i+1, tab) for i, tab in enumerate(tabs)])[choice - 1][1]
+                        if os.getenv('DEBUG') == "1":
+                            print(f"Selected tab structure: {selected_tab}")
+                        tab_id = selected_tab['targetId']
+                        await bring_tab_to_front(ws_url, tab_id)
+                        bring_chrome_to_front(force)
+                    else:
+                        print("Invalid choice.")
+                elif choice.lower() in ['q', 'x', 'quit', 'exit']:
+                    sys.exit(make_colors("Exit ... !", 'lw', 'r'))
+                elif 'c' == choice.lower()[-1] and choice.lower()[:-1].isdigit():
+                    selected_tab = (matches if matches else [(i+1, tab) for i, tab in enumerate(tabs)])[int(choice[:-1]) - 1][1]
                     tab_id = selected_tab['targetId']
                     await close_tab(ws_url, tab_id)
-            elif choice.lower() == 'u':
-                while 1:
-                    print(f"[bold black on yellow]URL:[/] ", end = '')
-                    url = input()
-                    if url:
-                        break
-                if not url in ['q', 'x', 'quit', 'exit']:
-                    open_new_tab(url, ws_url)
-            elif choice.lower() == 's':
-                return await main(pattern, list_all, active_only, force, True)
-            elif choice:
-                # return await main(choice, None, active_only)
-                return await main(choice, list_all, active_only, force, show_url)
-
-                
+                elif 'c' == choice.lower()[-1] and "-" in choice.lower()[:-1] or "," in choice.lower()[:-1]:
+                    numbers = []
+                    for n in choice.lower()[:-1].split(","):
+                        if "-" in n:
+                            fr,to = n.split("-")
+                            if fr and fr.strip().isdigit(): numbers.append(int(fr.strip()))
+                            if to and to.strip().isdigit(): numbers.append(int(to.strip()))
+                        elif n.strip().isdigit():
+                            numbers.append(int(n.strip()))
+                    for num in numbers:
+                        selected_tab = (matches if matches else [(i+1, tab) for i, tab in enumerate(tabs)])[int(num) - 1][1]
+                        tab_id = selected_tab['targetId']
+                        await close_tab(ws_url, tab_id)
+                elif choice.lower() == 'u':
+                    while 1:
+                        print(f"[bold black on yellow]URL:[/] ", end = '')
+                        url = input()
+                        if url:
+                            break
+                    if not url in ['q', 'x', 'quit', 'exit']:
+                        await open_new_tab(url, ws_url)
+                elif choice.lower() == 's':
+                    return await main(pattern, list_all, active_only, force, True, False, Falses)
+                elif choice.lower() == 'r':
+                    return await main(None, list_all, active_only, force, True, True, False)
+                elif choice.lower() == 'fd':
+                    return await main(None, list_all, active_only, force, show_url, refresh, True)
+                else:
+                    return await main(choice, False, active_only, force, show_url, False, False)
+            else:
+                return await main(None, list_all, active_only, force, show_url, False, False)
         else:
             print("No matching tabs found.")
 
@@ -369,7 +458,49 @@ async def websocket_client(pattern, host='localhost', port=8765):
         resp = await websocket.recv()
         print(f"Tab id '{tab_id}' sent to server, response: {resp}")
 
-# ... kode argparse dan main tetap seperti sebelumnya ...
+def find_duplicate_tabs(tabs):
+    """Find tabs with duplicate URLs."""
+    from collections import defaultdict
+    
+    url_groups = defaultdict(list)
+    
+    # Group tabs by URL
+    for i, tab in enumerate(tabs):
+        url = tab['url']
+        url_groups[url].append((i + 1, tab))
+    
+    # Filter only URLs that have more than one tab
+    duplicates = {url: tab_list for url, tab_list in url_groups.items() if len(tab_list) > 1}
+    
+    return duplicates
+
+def print_duplicate_tabs(duplicates, show_url=False):
+    """Print duplicate tabs in a formatted way."""
+    if not duplicates:
+        console.print("[bold #FFFF00]No duplicate tabs found.[/]")
+        return []
+    
+    console.print(f"[bold #FF0000]Found {len(duplicates)} URLs with duplicate tabs:[/]\n")
+    
+    all_duplicate_tabs = []
+    group_number = 1
+    
+    for url, tab_list in duplicates.items():
+        console.print(f"[bold #00FFFF]Group {group_number}:[/] [bold #AAAAAA]{len(tab_list)} tabs with same URL[/]")
+        if show_url:
+            console.print(f"[bold #AAAAAA]URL:[/] [link={url}]{unquote_plus(url)}[/]")
+        console.print()
+        
+        for index, tab in tab_list:
+            length, dot = get_width(tab['title'], tab['url'])
+            console.print(f"  [bold #00FFFF]{str(len(all_duplicate_tabs) + 1).zfill(2)}.[/] [bold #FFFF00]{tab['title']}[/] || [link={tab['url']}][bold #AAAAFF]{unquote_plus(tab['url'][:length]) + ' ' + f'[bold #FF0000]{dot}[/]' if show_url and tab['url'] else ''}[/][/]")
+            all_duplicate_tabs.append((len(all_duplicate_tabs) + 1, tab))
+        
+        console.print()
+        group_number += 1
+    
+    return all_duplicate_tabs
+
 
 async def usage():
     # Daftar subcommand
@@ -408,6 +539,7 @@ async def usage():
         parser.add_argument('-H', '--host', help='WebSocket server host (default: localhost)', type=str, default=CONFIG.get_config('websocket', 'host', 'localhost'))
         parser.add_argument('-P', '--port', help='WebSocket server port (default: 8765)', type=int, default=CONFIG.get_config('websocket', 'port', 8765))
         parser.add_argument('-s', '--show-url', action='store_true', help = "Show url")
+        parser.add_argument('-fd', '--find-duplicate', action='store_true', help='Find and list tabs with duplicate URLs')
 
         args = parser.parse_args()
 
@@ -435,7 +567,7 @@ async def usage():
                     if args.show_url and not args.list:
                         args.list = True
                     # asyncio.run(main(args.pattern, args.list, args.active_only, args.force.title() if args.force else None))
-                    await main(args.pattern, args.list, args.active_only, args.force.title() if args.force else None, args.show_url)
+                    await main(args.pattern, args.list, args.active_only, args.force.title() if args.force else None, args.show_url, False, args.find_duplicate)
 
 if __name__ == '__main__':
     try:
