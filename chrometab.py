@@ -5,7 +5,7 @@ import ctraceback
 sys.excepthook = ctraceback.CTraceback()
 
 import traceback
-
+from licface import CustomRichHelpFormatter
 import websockets
 import json
 import re   
@@ -292,7 +292,7 @@ async def main(pattern, list_all, active_only = False, force = None, show_url = 
                     if not url in ['q', 'x', 'quit', 'exit']:
                         await open_new_tab(url, ws_url)
                 elif choice.lower() == 's':
-                    return await main(pattern, list_all, active_only, force, True, refresh, find_duplicate)
+                    return await main(pattern, list_all, active_only, force, not show_url, refresh, find_duplicate)
                 elif choice.lower() == 'r':
                     return await main(None, list_all, active_only, force, show_url, True, find_duplicate)
                 else:
@@ -356,15 +356,15 @@ async def main(pattern, list_all, active_only = False, force = None, show_url = 
                     if not url in ['q', 'x', 'quit', 'exit']:
                         await open_new_tab(url, ws_url)
                 elif choice.lower() == 's':
-                    return await main(pattern, list_all, active_only, force, True, False, Falses)
+                    return await main(pattern, list_all, active_only, force, not show_url, False, False)
                 elif choice.lower() == 'r':
                     return await main(None, list_all, active_only, force, True, True, False)
                 elif choice.lower() == 'fd':
                     return await main(None, list_all, active_only, force, show_url, refresh, True)
                 else:
-                    return await main(choice, False, active_only, force, show_url, False, False)
+                    return await main(choice, False, active_only, force, False, False, False)
             else:
-                return await main(None, list_all, active_only, force, show_url, False, False)
+                return await main(None, list_all, active_only, force, False, False, False)
         else:
             print("No matching tabs found.")
 
@@ -508,29 +508,35 @@ async def usage():
 
     # Cek apakah argumen pertama adalah subcommand
     if len(sys.argv) > 1 and sys.argv[1] in SUBCOMMANDS:
-        parser = argparse.ArgumentParser(description='Select a Chrome tab by title pattern.')
+        parser = argparse.ArgumentParser(description='Select a Chrome tab by title pattern.', formatter_class=CustomRichHelpFormatter)
         subparsers = parser.add_subparsers(dest='command', help='Sub-commands')
 
         # Subparser untuk serve
-        serve_parser = subparsers.add_parser('serve', help='Run as WebSocket server to receive pattern string.')
+        serve_parser = subparsers.add_parser('serve', help='Run as WebSocket server to receive pattern string.', formatter_class=CustomRichHelpFormatter)
         serve_parser.add_argument('-H', '--host', type=str, default='localhost', help='WebSocket server host (default: localhost)')
         serve_parser.add_argument('-P', '--port', type=int, default=8765, help='WebSocket server port (default: 8765)')
 
         # Subparser untuk client
-        client_parser = subparsers.add_parser('client', help='Send pattern string to WebSocket server.')
+        client_parser = subparsers.add_parser('client', help='Send pattern string to WebSocket server.', formatter_class=CustomRichHelpFormatter)
         client_parser.add_argument('pattern', type=str, help='Pattern to send to server.')
         client_parser.add_argument('-H', '--host', type=str, help='WebSocket server host (default: localhost)')
         client_parser.add_argument('-P', '--port', type=int, help='WebSocket server port (default: 8765)')
 
+        if len(sys.argv) == 1:
+            parser.print_help()
+            sys.exit(0)
         args = parser.parse_args()
 
         if args.command == 'serve':
             await start_websocket_server(host=args.host, port=args.port)
         elif args.command == 'client':
             await websocket_client(args.pattern, host=args.host, port=args.port)
+        else:
+            parser.print_help()
     else:
+        usage_text = ("Subcommand:\n- serve\n- client")
         # Mode tanpa subcommand (langsung pattern dan opsi)
-        parser = argparse.ArgumentParser(description='Select a Chrome tab by title pattern.')
+        parser = argparse.ArgumentParser(description='Select a Chrome tab by title pattern.', formatter_class=CustomRichHelpFormatter, epilog=usage_text)
         parser.add_argument('pattern', type=str, nargs='?', help='Pattern to match tab titles.')
         parser.add_argument('-i', '--list', action='store_true', help='List all available tabs.')
         parser.add_argument('-a', '--active-only', help = 'Find in all pages not in suspended status', action = 'store_true')
@@ -540,12 +546,12 @@ async def usage():
         parser.add_argument('-P', '--port', help='WebSocket server port (default: 8765)', type=int, default=CONFIG.get_config('websocket', 'port', 8765))
         parser.add_argument('-s', '--show-url', action='store_true', help = "Show url")
         parser.add_argument('-fd', '--find-duplicate', action='store_true', help='Find and list tabs with duplicate URLs')
-
-        args = parser.parse_args()
+        parser.add_argument('-c', '--close', action='store', type=int, help = 'Close tab number')
 
         if len(sys.argv) == 1:
             parser.print_help()
             print("\n")
+            args = parser.parse_args()
             try:
                 while 1:
                     # asyncio.run(main(None, True, False, args.force.title() if args.force else None))
@@ -553,6 +559,7 @@ async def usage():
             except KeyboardInterrupt:
                 sys.exit(make_colors('Exit ... !', 'lw', 'r'))
         else:
+            args = parser.parse_args()
             if args.url:
                 # asyncio.run(open_new_tab(args.url))
                 await open_new_tab(args.url)
