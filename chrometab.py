@@ -1,21 +1,28 @@
 #!/usr/bin/env python
+
+from richcolorlog import setup_logging
+import os
+os.environ.update({'NO_LOGGING': '1'})
+logger = setup_logging()
 import asyncio
 import sys
 import ctraceback
 sys.excepthook = ctraceback.CTraceback()
 
 import traceback
-from licface import CustomRichHelpFormatter
+import argparse
+try:
+    from licface import CustomRichHelpFormatter
+except:
+    CustomRichHelpFormatter = argparse.RawTextHelpFormatter
 import websockets
 import json
-import re   
-import argparse
+import re
 import requests
 import platform
 if platform.system() == 'Windows':
     import pygetwindow as gw
     import ctypes
-import os
 from termcolor import colored
 from pydebugger.debug import debug
 from make_colors import make_colors
@@ -37,8 +44,11 @@ def get_websocket_debugger_url():
     print(f"""Chrome Server: "{make_colors(server, 'b', 'lc')}" """)
 
     response = requests.get(server)
+    logger.info(f"response: {response}")
+    logger.warning(f"response.content: {response.content}")
     if response.status_code == 200:
         data = response.json()
+        logger.debug(f"data: {data}")
         return data['webSocketDebuggerUrl']
     else:
         raise Exception("Unable to retrieve WebSocket URL")
@@ -509,24 +519,30 @@ async def usage():
     # Cek apakah argumen pertama adalah subcommand
     if len(sys.argv) > 1 and sys.argv[1] in SUBCOMMANDS:
         parser = argparse.ArgumentParser(description='Select a Chrome tab by title pattern.', formatter_class=CustomRichHelpFormatter)
+        parser.add_argument('--debug', help='Debugging process ...', action='store_true')
         subparsers = parser.add_subparsers(dest='command', help='Sub-commands')
 
         # Subparser untuk serve
         serve_parser = subparsers.add_parser('serve', help='Run as WebSocket server to receive pattern string.', formatter_class=CustomRichHelpFormatter)
         serve_parser.add_argument('-H', '--host', type=str, default='localhost', help='WebSocket server host (default: localhost)')
         serve_parser.add_argument('-P', '--port', type=int, default=8765, help='WebSocket server port (default: 8765)')
+        serve_parser.add_argument('--debug', help='Debugging process ...', action='store_true')
 
         # Subparser untuk client
         client_parser = subparsers.add_parser('client', help='Send pattern string to WebSocket server.', formatter_class=CustomRichHelpFormatter)
         client_parser.add_argument('pattern', type=str, help='Pattern to send to server.')
         client_parser.add_argument('-H', '--host', type=str, help='WebSocket server host (default: localhost)')
         client_parser.add_argument('-P', '--port', type=int, help='WebSocket server port (default: 8765)')
+        client_parser.add_argument('--debug', help='Debugging process ...', action='store_true')
 
         if len(sys.argv) == 1:
             parser.print_help()
             sys.exit(0)
         args = parser.parse_args()
 
+        if args.debug:
+            os.environ.pop('NO_LOGGING')
+            os.environ.update({'LOGGING':'1'})
         if args.command == 'serve':
             await start_websocket_server(host=args.host, port=args.port)
         elif args.command == 'client':
@@ -547,11 +563,15 @@ async def usage():
         parser.add_argument('-s', '--show-url', action='store_true', help = "Show url")
         parser.add_argument('-fd', '--find-duplicate', action='store_true', help='Find and list tabs with duplicate URLs')
         parser.add_argument('-c', '--close', action='store', type=int, help = 'Close tab number')
+        parser.add_argument('--debug', help='Debugging process ...', action='store_true')
 
         if len(sys.argv) == 1:
             parser.print_help()
             print("\n")
             args = parser.parse_args()
+            if args.debug:
+                os.environ.pop('NO_LOGGING')
+                os.environ.update({'LOGGING':'1'})
             try:
                 while 1:
                     # asyncio.run(main(None, True, False, args.force.title() if args.force else None))
@@ -560,6 +580,9 @@ async def usage():
                 sys.exit(make_colors('Exit ... !', 'lw', 'r'))
         else:
             args = parser.parse_args()
+            if args.debug:
+                os.environ.pop('NO_LOGGING')
+                os.environ.update({'LOGGING':'1'})
             if args.url:
                 # asyncio.run(open_new_tab(args.url))
                 await open_new_tab(args.url)
