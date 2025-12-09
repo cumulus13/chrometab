@@ -14,3 +14,7 @@ build/
 *.egg-info/
 traceback.log
 __pycache__/
+# Added entries (3 items)
+chrometab.py.2
+chrometab0.py
+chromeprofile.py.0
